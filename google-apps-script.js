@@ -16,7 +16,7 @@
 // 7. Copy the deployment URL and paste it into your app.js (BACKEND_URL constant)
 // ============================================================
 
-const SHEET_ID = "YOUR_GOOGLE_SHEET_ID_HERE";
+const SHEET_ID = "18umdk-vf2DP-HLEnoq6jd99F6C1aaju_dCXrRGFs9f0";
 
 function getSheet(name) {
   return SpreadsheetApp.openById(SHEET_ID).getSheetByName(name);
@@ -70,6 +70,7 @@ function doPost(e) {
       case "loadProgress": return handleLoadProgress(body);
       case "subscribe": return handleSubscribe(body);
       case "checkSubscription": return handleCheckSubscription(body);
+      case "getDictionary": return handleGetDictionary(body);
       default: return jsonResponse({ ok: false, error: "Unknown action" });
     }
   } catch (err) {
@@ -79,6 +80,37 @@ function doPost(e) {
 
 function doGet(e) {
   return jsonResponse({ ok: true, message: "Kaizen Kana API is running" });
+}
+
+// ---- Get Dictionary ----
+function handleGetDictionary(body) {
+  const sheet = getSheet("Dictionary");
+  if (!sheet) {
+    return jsonResponse({ ok: false, error: "Dictionary sheet not found" });
+  }
+  
+  const data = sheet.getDataRange().getValues();
+  if (data.length <= 1) {
+    return jsonResponse({ ok: true, dictionary: [] });
+  }
+
+  const dictionary = [];
+  // Headers: Japanese, English, Category, Lesson, JLPT Level
+  for (let i = 1; i < data.length; i++) {
+    const row = data[i];
+    if (row[0] && row[1]) { // Japanese and English are required
+      dictionary.push({
+        japanese: row[0],
+        english: row[1],
+        category: row[2] || "custom",
+        lesson: row[3] || "",
+        meaning: row[1], // default meaning to english since meaning column is gone
+        jlptLevel: row[4] || "n5"
+      });
+    }
+  }
+
+  return jsonResponse({ ok: true, dictionary });
 }
 
 // ---- Signup ----

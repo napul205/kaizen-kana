@@ -1311,6 +1311,21 @@ function extractScriptPairsFromText(text, category) {
 }
 
 async function loadDeckFromInternet(category) {
+  importStatusEl.textContent = `Loading ${category} from backend...`;
+  
+  if (isBackendEnabled()) {
+    const res = await apiCall("getDictionary");
+    if (res.ok && res.dictionary && res.dictionary.length > 0) {
+      const dictCards = res.dictionary.filter(c => c.category === category || (category === 'kanji' && c.category === 'kanji' && c.jlptLevel === selectedJlptLevel()));
+      if (dictCards.length > 0) {
+        importCards(dictCards);
+        importStatusEl.textContent = `Loaded ${dictCards.length} ${category} cards from Google Sheet Dictionary.`;
+        return;
+      }
+    }
+  }
+
+  // Fallback to internet or built-in if backend fetch fails or is empty for this category
   if (category === "kanji") {
     // Kanji structure on public pages is inconsistent; use built-in level deck.
     addPresetDeck("kanji");
@@ -1884,10 +1899,10 @@ function init() {
 
 /* ========== Backend API (Google Sheets) ========== */
 // Replace with your deployed Google Apps Script URL
-const BACKEND_URL = "";
+const BACKEND_URL = "https://script.google.com/macros/s/AKfycbzwKFfqVU41DKubMmUV7jKJKJW5aZmRVu4DpniSR3uorw_KzmN8Nsu9xeZZbVTDxaiE/exec";
 
 // Replace with your Razorpay Key ID (starts with rzp_test_ or rzp_live_)
-const RAZORPAY_KEY_ID = "";
+const RAZORPAY_KEY_ID = "rzp_live_SycuALBwX8PxFw";
 
 async function apiCall(action, data = {}) {
   if (!BACKEND_URL) return { ok: false, error: "Backend not configured" };
@@ -2264,8 +2279,10 @@ function initAuth() {
       const store = getAuthStore();
       store.currentUser = null;
       saveAuthStore(store);
+      setSubscription("free", false);
       switchAccount("guest");
       updateAuthUI();
+      if (window._refreshSubscriptionUI) window._refreshSubscriptionUI();
     });
   }
 
@@ -2274,6 +2291,17 @@ function initAuth() {
 
   // Initial state
   updateAuthUI();
+
+  // Auto-sync subscription state with backend
+  const store = getAuthStore();
+  if (isBackendEnabled() && store.currentUser) {
+    apiCall("checkSubscription", { email: store.currentUser }).then(res => {
+      if (res.ok && res.subscription) {
+        setSubscription(res.subscription, false);
+        if (window._refreshSubscriptionUI) window._refreshSubscriptionUI();
+      }
+    });
+  }
 }
 
 /* ========== Row Picker ========== */
@@ -2387,19 +2415,24 @@ function getSubscription() {
   }
 }
 
-function setSubscription(plan) {
+function setSubscription(plan, syncCloud = true) {
   const sub = { plan, activatedAt: new Date().toISOString() };
   localStorage.setItem(SUBSCRIPTION_KEY, JSON.stringify(sub));
   // Sync to cloud
   const store = getAuthStore();
-  if (isBackendEnabled() && store.currentUser) {
+  if (syncCloud && isBackendEnabled() && store.currentUser) {
     apiCall("subscribe", { email: store.currentUser, plan });
   }
   return sub;
 }
 
 function isPro() {
-  return getSubscription().plan === "pro";
+  const plan = getSubscription().plan;
+  if (plan !== "pro") return false;
+  if (isBackendEnabled()) {
+    return !!getAuthStore().currentUser;
+  }
+  return true;
 }
 
 function initSubscription() {
@@ -2446,6 +2479,8 @@ function initSubscription() {
     applySubscriptionGating();
     if (window._applyRowGating) window._applyRowGating();
   }
+
+  window._refreshSubscriptionUI = refreshSubscriptionUI;
 
   function applySubscriptionGating() {
     const pro = isPro();
@@ -2530,6 +2565,10 @@ function updateBodyDeckAttr() {
 
 if (deckFilterSelectEl) {
   deckFilterSelectEl.addEventListener("change", updateBodyDeckAttr);
+}
+
+init();
+odyDeckAttr);
 }
 
 init();
