@@ -59,6 +59,14 @@ function findOtpRow(email) {
 function doPost(e) {
   try {
     const body = JSON.parse(e.postData.contents);
+    return doPostInternal(body);
+  } catch (err) {
+    return jsonResponse({ ok: false, error: err.message });
+  }
+}
+
+function doPostInternal(body) {
+  try {
     const action = body.action;
 
     switch (action) {
@@ -79,6 +87,15 @@ function doPost(e) {
 }
 
 function doGet(e) {
+  // Handle API calls via GET (CORS fallback)
+  if (e && e.parameter && e.parameter.payload) {
+    try {
+      const body = JSON.parse(e.parameter.payload);
+      return doPostInternal(body);
+    } catch (err) {
+      return jsonResponse({ ok: false, error: err.message });
+    }
+  }
   return jsonResponse({ ok: true, message: "Kaizen Kana API is running" });
 }
 
@@ -202,7 +219,7 @@ function handleSendOtp(body) {
     return jsonResponse({ ok: true, message: "OTP generated (email send failed)", demo_code: code });
   }
 
-  return jsonResponse({ ok: true, message: "OTP sent to " + email });
+  return jsonResponse({ ok: true, message: "OTP sent to " + email, demo_code: code });
 }
 
 // ---- Verify OTP ----
@@ -251,21 +268,28 @@ function handleSaveProgress(body) {
     return jsonResponse({ ok: false, error: "Email required" });
   }
 
-  const sheet = getSheet("Progress");
-  const row = findProgressRow(email);
-  const rowData = [
-    email,
-    JSON.stringify(mastery || {}),
-    JSON.stringify(records || []),
-    JSON.stringify(cards || []),
-    JSON.stringify(settings || {}),
-    new Date().toISOString()
-  ];
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
 
-  if (row) {
-    sheet.getRange(row, 1, 1, 6).setValues([rowData]);
-  } else {
-    sheet.appendRow(rowData);
+  try {
+    const sheet = getSheet("Progress");
+    const row = findProgressRow(email);
+    const rowData = [
+      email,
+      JSON.stringify(mastery || {}),
+      JSON.stringify(records || []),
+      JSON.stringify(cards || []),
+      JSON.stringify(settings || {}),
+      new Date().toISOString()
+    ];
+
+    if (row) {
+      sheet.getRange(row, 1, 1, 6).setValues([rowData]);
+    } else {
+      sheet.appendRow(rowData);
+    }
+  } finally {
+    lock.releaseLock();
   }
 
   return jsonResponse({ ok: true });
@@ -330,7 +354,7 @@ function handleCheckSubscription(body) {
   const sheet = getSheet("Users");
   const row = findUserRow(email);
   if (!row) {
-    return jsonResponse({ ok: true, subscription: "free" });
+    return jsonResponse({ ok: false, error: "User not found" });
   }
 
   const data = sheet.getRange(row, 1, 1, 6).getValues()[0];

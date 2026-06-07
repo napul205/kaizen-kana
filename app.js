@@ -633,7 +633,7 @@ function applySimpleModeDefaults() {
 }
 
 function selectedScriptCategory() {
-  const allowed = new Set(["hiragana", "katakana", "kanji"]);
+  const allowed = new Set(["hiragana", "katakana", "kanji", "vocab"]);
   return allowed.has(deckFilterSelectEl.value) ? deckFilterSelectEl.value : "hiragana";
 }
 
@@ -651,6 +651,7 @@ function updateSimpleLoadButtonLabel() {
     hiragana: "Load Hiragana",
     katakana: "Load Katakana",
     kanji: `Load Kanji (${selectedJlptLevel().toUpperCase()})`,
+    vocab: "Load Vocabulary",
   };
   topLoadHiraganaBtnEl.textContent = labelMap[script] || "Load Selected Script";
 }
@@ -659,11 +660,12 @@ function updateJlptVisibility() {
   if (!jlptLevelFieldEl) {
     return;
   }
-  const showJlpt = selectedScriptCategory() === "kanji";
+  const script = selectedScriptCategory();
+  const showJlpt = script === "kanji" || script === "vocab";
   jlptLevelFieldEl.classList.toggle("hidden", !showJlpt);
 }
 
-function ensureSelectedDeckLoaded() {
+async function ensureSelectedDeckLoaded() {
   const script = selectedScriptCategory();
   let hasDeck = false;
 
@@ -675,7 +677,7 @@ function ensureSelectedDeckLoaded() {
   }
 
   if (!hasDeck) {
-    loadDeckFromInternet(script);
+    await loadDeckFromInternet(script);
   }
 }
 
@@ -733,7 +735,8 @@ function cardsByDifficulty(cards = state.cards) {
 }
 
 function cardsByJlptLevel(cards = state.cards) {
-  if (selectedScriptCategory() !== "kanji") {
+  const script = selectedScriptCategory();
+  if (script !== "kanji" && script !== "vocab") {
     return [...cards];
   }
   const level = selectedJlptLevel();
@@ -747,7 +750,11 @@ function buildQueue() {
   // Apply row picker filter for hiragana/katakana
   const allowedChars = typeof getSelectedRowChars === "function" ? getSelectedRowChars() : null;
   if (allowedChars) {
-    filteredCards = filteredCards.filter((c) => allowedChars.includes(c.japanese));
+    filteredCards = filteredCards.filter((c) => {
+      // Hard words (multi-char) span multiple rows; don't filter them by row
+      if (effectiveDifficulty(c) === "hard") return true;
+      return allowedChars.includes(c.japanese);
+    });
   }
 
   let source;
@@ -1311,51 +1318,30 @@ function extractScriptPairsFromText(text, category) {
 }
 
 async function loadDeckFromInternet(category) {
+  // Hiragana, Katakana, and Kanji use hardcoded built-in decks
+  if (category === "hiragana" || category === "katakana" || category === "kanji") {
+    addPresetDeck(category);
+    importStatusEl.textContent = `Loaded built-in ${category} deck.`;
+    return;
+  }
+
+  // Vocab loads from backend dictionary
   importStatusEl.textContent = `Loading ${category} from backend...`;
   
   if (isBackendEnabled()) {
     const res = await apiCall("getDictionary");
     if (res.ok && res.dictionary && res.dictionary.length > 0) {
-      const dictCards = res.dictionary.filter(c => c.category === category || (category === 'kanji' && c.category === 'kanji' && c.jlptLevel === selectedJlptLevel()));
+      const level = selectedJlptLevel();
+      const dictCards = res.dictionary.filter(c => c.category === "vocab" && (c.jlptLevel || "n5") === level);
       if (dictCards.length > 0) {
         importCards(dictCards);
-        importStatusEl.textContent = `Loaded ${dictCards.length} ${category} cards from Google Sheet Dictionary.`;
+        importStatusEl.textContent = `Loaded ${dictCards.length} vocab cards from Google Sheet Dictionary.`;
         return;
       }
     }
   }
 
-  // Fallback to internet or built-in if backend fetch fails or is empty for this category
-  if (category === "kanji") {
-    // Kanji structure on public pages is inconsistent; use built-in level deck.
-    addPresetDeck("kanji");
-    importStatusEl.textContent = `Kanji loaded using built-in ${selectedJlptLevel().toUpperCase()} deck.`;
-    return;
-  }
-
-  const sourceUrl = INTERNET_DECK_URLS[category];
-  if (!sourceUrl) {
-    importStatusEl.textContent = "Unknown deck category.";
-    return;
-  }
-
-  importStatusEl.textContent = `Loading ${category} from internet...`;
-  const text = await fetchTextWithFallback(sourceUrl);
-  if (!text) {
-    addPresetDeck(category);
-    importStatusEl.textContent = `Internet load failed for ${category}. Loaded local fallback deck instead.`;
-    return;
-  }
-
-  const pairs = extractScriptPairsFromText(text, category);
-  if (!pairs.length) {
-    addPresetDeck(category);
-    importStatusEl.textContent = `Could not parse ${category} page. Loaded local fallback deck instead.`;
-    return;
-  }
-
-  importCards(createPresetCards(pairs, category));
-  importStatusEl.textContent = `Loaded ${pairs.length} ${category} cards from internet source.`;
+  importStatusEl.textContent = "No vocabulary found in dictionary. Add vocab cards to your Google Sheet.";
 }
 
 function addPresetDeck(category) {
@@ -1407,6 +1393,7 @@ function refreshVoices() {
     state.audioReady = false;
     state.voices = [];
     state.preferredVoice = null;
+    state.jaVoiceAvailable = false;
     if (audioEngineSelectEl.value === "browser") {
       bgAudioStatusEl.textContent = "This browser does not support Browser Voice. Use Online TTS.";
     }
@@ -1416,16 +1403,31 @@ function refreshVoices() {
   const voices = window.speechSynthesis.getVoices();
   state.voices = Array.isArray(voices) ? voices : [];
   state.preferredVoice = resolvePreferredVoice(state.voices);
-  state.audioReady = !!state.preferredVoice;
+  state.audioReady = state.voices.length > 0;
+  state.jaVoiceAvailable = state.voices.some(function (v) {
+    return (v.lang || "").toLowerCase().startsWith("ja");
+  });
+}
 
-  if (!state.audioReady && audioEngineSelectEl.value === "browser") {
-    bgAudioStatusEl.textContent = "Loading speech voices... click Start again in 2 seconds.";
-  }
+function ensureVoicesLoaded() {
+  return new Promise(function (resolve) {
+    if (state.voices.length > 0) { resolve(); return; }
+    refreshVoices();
+    if (state.voices.length > 0) { resolve(); return; }
+    // Voices load async in Chromium; listen for the event
+    var resolved = false;
+    function done() { if (!resolved) { resolved = true; refreshVoices(); resolve(); } }
+    if (speechSupported()) {
+      window.speechSynthesis.onvoiceschanged = done;
+    }
+    // Safety: don't wait forever
+    setTimeout(done, 1500);
+  });
 }
 
 function onlineTtsUrl(text, lang = "ja") {
   const q = encodeURIComponent(text);
-  return `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${lang}&q=${q}`;
+  return `https://translate.google.com/translate_tts?ie=UTF-8&client=gtx&tl=${lang}&q=${q}`;
 }
 
 function playAudioUrl(url) {
@@ -1435,33 +1437,55 @@ function playAudioUrl(url) {
       return;
     }
 
+    let resolved = false;
+    function done(val) {
+      if (resolved) return;
+      resolved = true;
+      resolve(val);
+    }
+
     try {
       if (state.activeAudio) {
-        state.activeAudio.pause();
+        try { state.activeAudio.pause(); } catch (_) {}
+        state.activeAudio = null;
       }
-      const audio = new Audio(url);
+      const audio = new Audio();
+      // Do NOT set crossOrigin - Google TTS doesn't send CORS headers
       audio.preload = "auto";
       audio.volume = 1;
-      audio.muted = false;
       state.activeAudio = audio;
-      bgAudioStatusEl.textContent = "Requesting online Japanese audio...";
 
-      audio.onended = () => resolve(true);
+      // Safety timeout in case nothing fires
+      const timeout = setTimeout(() => {
+        bgAudioStatusEl.textContent = "Audio timed out.";
+        done(false);
+      }, 8000);
+
+      audio.onended = () => { clearTimeout(timeout); done(true); };
       audio.onerror = () => {
-        bgAudioStatusEl.textContent = "Online TTS failed. Check internet or switch to Browser Voice.";
-        resolve(false);
+        clearTimeout(timeout);
+        bgAudioStatusEl.textContent = "Online TTS failed. Using Browser Voice.";
+        done(false);
       };
 
-      const playPromise = audio.play();
-      if (playPromise && typeof playPromise.then === "function") {
-        playPromise.then(() => resolve(true)).catch(() => {
-          bgAudioStatusEl.textContent = "Browser blocked autoplay. Click Start/Test once again.";
-          resolve(false);
-        });
-      }
+      // Wait for enough data before playing
+      audio.oncanplaythrough = () => {
+        const p = audio.play();
+        if (p && typeof p.catch === "function") {
+          p.catch(() => {
+            clearTimeout(timeout);
+            bgAudioStatusEl.textContent = "Browser blocked autoplay. Tap Test Sound first.";
+            done(false);
+          });
+        }
+      };
+
+      // Set src last to start loading
+      audio.src = url;
+      audio.load();
     } catch (e) {
-      bgAudioStatusEl.textContent = "Unable to initialize online audio playback.";
-      resolve(false);
+      bgAudioStatusEl.textContent = "Unable to initialize audio.";
+      done(false);
     }
   });
 }
@@ -1501,13 +1525,8 @@ async function speakJapaneseWithMeaning(japaneseText, englishText) {
     return false;
   }
 
-  if (!state.audioReady) {
-    refreshVoices();
-    if (!state.audioReady) {
-      bgAudioStatusEl.textContent = "Speech voice is still loading. Try Start again.";
-      return false;
-    }
-  }
+  // Ensure voices are loaded (handles async Chromium loading)
+  await ensureVoicesLoaded();
 
   window.speechSynthesis.cancel();
 
@@ -1526,12 +1545,17 @@ async function speakJapaneseWithMeaning(japaneseText, englishText) {
       utteranceJa.lang = state.preferredVoice.lang || utteranceJa.lang;
     }
 
+    // Safety timeout: resolve after 5s if events never fire (some browsers)
+    const safetyTimer = setTimeout(() => resolve(false), 5000);
+
     utteranceJa.onerror = (event) => {
+      clearTimeout(safetyTimer);
       bgAudioStatusEl.textContent = `Audio error: ${event.error || "unknown"}. Check browser sound permissions.`;
       resolve(false);
     };
 
     utteranceJa.onend = () => {
+      clearTimeout(safetyTimer);
       if (!englishText) {
         resolve(true);
         return;
@@ -1558,17 +1582,28 @@ async function speakJapaneseWithMeaning(japaneseText, englishText) {
 
 async function speakWithEngine(japaneseText, englishText) {
   const engine = audioEngineSelectEl.value;
-  if (engine === "online") {
-    return speakOnlineTts(japaneseText, englishText);
+
+  // Make sure voices are loaded so we know if Japanese voice is available
+  if (speechSupported()) {
+    await ensureVoicesLoaded();
   }
 
-  const spoken = await speakJapaneseWithMeaning(japaneseText, englishText);
-  if (spoken) {
-    return true;
+  // If user chose "browser" and we have a Japanese voice, use browser speech
+  if (engine === "browser" && state.jaVoiceAvailable) {
+    const spoken = await speakJapaneseWithMeaning(japaneseText, englishText);
+    if (spoken) return true;
   }
 
-  // Browser engine failed; automatically try online as backup.
-  return speakOnlineTts(japaneseText, englishText);
+  // Try online TTS (Google Translate) — best for Japanese pronunciation
+  const onlineOk = await speakOnlineTts(japaneseText, englishText);
+  if (onlineOk) return true;
+
+  // Fallback: browser speech even without Japanese voice
+  if (speechSupported()) {
+    return speakJapaneseWithMeaning(japaneseText, englishText);
+  }
+
+  return false;
 }
 
 async function playNextAudioWord() {
@@ -1683,10 +1718,7 @@ function switchAccount(username) {
   applyPracticeStyle();
   updateJlptVisibility();
   updateSimpleLoadButtonLabel();
-  ensureSelectedDeckLoaded();
   initAudioQueue();
-  buildQueue();
-  pickCard();
   renderStats();
   renderVocabProgress();
   renderAccountStatus();
@@ -1694,6 +1726,7 @@ function switchAccount(username) {
     accountNameInputEl.value = normalized;
   }
   saveSettings();
+  blockPractice();
 }
 
 flashcardEl.addEventListener("click", (event) => {
@@ -1731,39 +1764,70 @@ directionSelectEl.addEventListener("change", () => {
 });
 
 sessionFilterEl.addEventListener("change", () => {
-  buildQueue();
-  initAudioQueue();
-  pickCard();
   saveSettings();
+  blockPractice();
 });
 
 deckFilterSelectEl.addEventListener("change", () => {
-  buildQueue();
-  initAudioQueue();
-  pickCard();
   updateJlptVisibility();
   updateSimpleLoadButtonLabel();
-  ensureSelectedDeckLoaded();
+  updateRowPickerLabels();
   saveSettings();
+  blockPractice();
 });
 
 jlptLevelSelectEl.addEventListener("change", () => {
-  buildQueue();
-  initAudioQueue();
-  pickCard();
   updateSimpleLoadButtonLabel();
-  ensureSelectedDeckLoaded();
   saveSettings();
+  blockPractice();
 });
 
 dailyGoalEl.addEventListener("change", saveSettings);
 
 difficultySelectEl.addEventListener("change", () => {
-  buildQueue();
-  initAudioQueue();
-  pickCard();
   saveSettings();
+  blockPractice();
 });
+
+/* ========== Load Deck Gate ========== */
+const loadDeckBtnEl = document.getElementById("loadDeckBtn");
+let _deckLoaded = false;
+
+function blockPractice() {
+  _deckLoaded = false;
+  document.body.classList.add("practice-blocked");
+  if (loadDeckBtnEl) loadDeckBtnEl.classList.remove("hidden");
+  // Update flashcard to prompt user
+  cardFrontEl.textContent = "Select filters & click Load";
+  cardHintEl.textContent = "";
+  flashcardEl.disabled = true;
+  answerZoneEl.classList.add("hidden");
+  typingQuizZoneEl.classList.add("hidden");
+}
+
+function unblockPractice() {
+  _deckLoaded = true;
+  document.body.classList.remove("practice-blocked");
+  if (loadDeckBtnEl) loadDeckBtnEl.classList.add("hidden");
+}
+
+if (loadDeckBtnEl) {
+  loadDeckBtnEl.addEventListener("click", async () => {
+    loadDeckBtnEl.classList.add("btn-loading");
+    loadDeckBtnEl.disabled = true;
+    try {
+      await ensureSelectedDeckLoaded();
+      buildQueue();
+      initAudioQueue();
+      pickCard();
+      renderStats();
+      unblockPractice();
+    } finally {
+      loadDeckBtnEl.classList.remove("btn-loading");
+      loadDeckBtnEl.disabled = false;
+    }
+  });
+}
 
 if (accountLoginBtnEl) {
   accountLoginBtnEl.addEventListener("click", () => {
@@ -1874,16 +1938,15 @@ function init() {
   applyPracticeStyle();
   updateJlptVisibility();
   updateSimpleLoadButtonLabel();
-  ensureSelectedDeckLoaded();
   initAudioQueue();
   refreshVoices();
+  // Block practice until user clicks Load Deck
+  blockPractice();
   if (speechSupported()) {
     window.speechSynthesis.onvoiceschanged = () => {
       refreshVoices();
     };
   }
-  buildQueue();
-  pickCard();
   renderStats();
   renderVocabProgress();
   renderAccountStatus();
@@ -1894,12 +1957,13 @@ function init() {
   initSubscription();
   initAuth();
   initRowPicker();
+  updateRowPickerLabels();
   updateBodyDeckAttr();
 }
 
 /* ========== Backend API (Google Sheets) ========== */
 // Replace with your deployed Google Apps Script URL
-const BACKEND_URL = "https://script.google.com/macros/s/AKfycbzwKFfqVU41DKubMmUV7jKJKJW5aZmRVu4DpniSR3uorw_KzmN8Nsu9xeZZbVTDxaiE/exec";
+const BACKEND_URL = "https://script.google.com/macros/s/AKfycbwS2LxhLA-U7SjgeCor6BgCahT6WRq3L0--MxskhSEg6dFUuV1sCHPlM7uKYv1wQMwz/exec";
 
 // Replace with your Razorpay Key ID (starts with rzp_test_ or rzp_live_)
 const RAZORPAY_KEY_ID = "rzp_live_SycuALBwX8PxFw";
@@ -1907,14 +1971,25 @@ const RAZORPAY_KEY_ID = "rzp_live_SycuALBwX8PxFw";
 async function apiCall(action, data = {}) {
   if (!BACKEND_URL) return { ok: false, error: "Backend not configured" };
   try {
+    const payload = JSON.stringify({ action, ...data });
     const res = await fetch(BACKEND_URL, {
       method: "POST",
-      headers: { "Content-Type": "text/plain" },
-      body: JSON.stringify({ action, ...data })
+      body: payload,
+      redirect: "follow",
     });
     return await res.json();
   } catch (e) {
-    return { ok: false, error: e.message };
+    // Google Apps Script sometimes needs GET fallback for CORS
+    try {
+      const payload = encodeURIComponent(JSON.stringify({ action, ...data }));
+      const res = await fetch(BACKEND_URL + "?payload=" + payload, {
+        method: "GET",
+        redirect: "follow",
+      });
+      return await res.json();
+    } catch (e2) {
+      return { ok: false, error: "Cannot reach server. Check your deployment URL and access settings (must be 'Anyone')." };
+    }
   }
 }
 
@@ -1957,7 +2032,12 @@ function openRazorpayCheckout() {
 
       // Sync to cloud
       if (isBackendEnabled()) {
-        await apiCall("subscribe", { email, plan: "pro", paymentId });
+        const syncRes = await apiCall("subscribe", { email, plan: "pro", paymentId });
+        if (!syncRes.ok) {
+          console.error("Failed to sync subscription to cloud:", syncRes.error);
+          // Retry once
+          await apiCall("subscribe", { email, plan: "pro", paymentId });
+        }
       }
 
       // Close modal
@@ -1973,18 +2053,32 @@ function openRazorpayCheckout() {
   rzp.open();
 }
 
-// Sync progress to cloud after saving locally
+// Sync progress to cloud after saving locally (debounced to prevent duplicate rows)
+let _syncTimer = null;
+let _syncInFlight = false;
+
 async function syncProgressToCloud() {
   if (!isBackendEnabled()) return;
   const store = getAuthStore();
   if (!store.currentUser) return;
-  await apiCall("saveProgress", {
-    email: store.currentUser,
-    mastery: state.mastery,
-    records: state.records.slice(-200),
-    cards: state.cards,
-    settings: null
-  });
+
+  // Debounce: wait 3s after last call, and don't overlap requests
+  if (_syncTimer) clearTimeout(_syncTimer);
+  _syncTimer = setTimeout(async () => {
+    if (_syncInFlight) return;
+    _syncInFlight = true;
+    try {
+      await apiCall("saveProgress", {
+        email: getAuthStore().currentUser,
+        mastery: state.mastery,
+        records: state.records.slice(-200),
+        cards: state.cards,
+        settings: null
+      });
+    } finally {
+      _syncInFlight = false;
+    }
+  }, 3000);
 }
 
 // Load progress from cloud
@@ -2066,6 +2160,19 @@ function initAuth() {
   function showError(msg) { if (authErrorEl) authErrorEl.textContent = msg; }
   function clearError() { if (authErrorEl) authErrorEl.textContent = ""; }
 
+  function setLoading(btn, loading) {
+    if (!btn) return;
+    if (loading) {
+      btn.classList.add("btn-loading");
+      btn.disabled = true;
+      btn._origText = btn.textContent;
+    } else {
+      btn.classList.remove("btn-loading");
+      btn.disabled = false;
+      if (btn._origText) btn.textContent = btn._origText;
+    }
+  }
+
   function showStep(n) {
     if (step1) step1.classList.toggle("hidden", n !== 1);
     if (step2) step2.classList.toggle("hidden", n !== 2);
@@ -2125,23 +2232,26 @@ function initAuth() {
       e.preventDefault();
       const email = document.getElementById("authEmail").value.trim().toLowerCase();
       if (!email) { showError("Please enter your email"); return; }
+      const submitBtn = loginForm.querySelector("button[type=submit]");
+      setLoading(submitBtn, true);
 
-      if (isBackendEnabled()) {
-        // Check with backend
-        const res = await apiCall("checkSubscription", { email });
-        if (!res.ok && res.error === "User not found") {
-          showError("Account not found. Please create one first."); return;
+      try {
+        if (isBackendEnabled()) {
+          const res = await apiCall("checkSubscription", { email });
+          if (!res.ok) {
+            showError(res.error || "Account not found. Please create one first."); return;
+          }
+        } else {
+          const store = getAuthStore();
+          if (!store.users[email]) { showError("Account not found. Please create one first."); return; }
         }
-      } else {
-        const store = getAuthStore();
-        if (!store.users[email]) { showError("Account not found. Please create one first."); return; }
-      }
 
-      pendingEmail = email;
-      pendingSignup = null;
-      if (step2EmailEl) step2EmailEl.textContent = email;
-      if (loginPasswordInput) loginPasswordInput.value = "";
-      showStep(2);
+        pendingEmail = email;
+        pendingSignup = null;
+        if (step2EmailEl) step2EmailEl.textContent = email;
+        if (loginPasswordInput) loginPasswordInput.value = "";
+        showStep(2);
+      } finally { setLoading(submitBtn, false); }
     });
   }
 
@@ -2154,30 +2264,41 @@ function initAuth() {
       const password = document.getElementById("authSignupPassword").value;
       if (!name || !email || !password) { showError("Please fill in all fields"); return; }
       if (password.length < 6) { showError("Password must be at least 6 characters"); return; }
+      const submitBtn = signupForm.querySelector("button[type=submit]");
+      setLoading(submitBtn, true);
 
-      if (isBackendEnabled()) {
-        const res = await apiCall("signup", { email, name, passwordHash: hashPassword(password) });
-        if (!res.ok) { showError(res.error || "Signup failed"); return; }
-      } else {
-        const store = getAuthStore();
-        if (store.users[email]) { showError("Account already exists. Please sign in."); return; }
-      }
+      try {
+        if (isBackendEnabled()) {
+          const res = await apiCall("signup", { email, name, passwordHash: hashPassword(password) });
+          if (!res.ok) { showError(res.error || "Signup failed"); return; }
+        } else {
+          const store = getAuthStore();
+          if (store.users[email]) { showError("Account already exists. Please sign in."); return; }
+        }
 
-      pendingSignup = { name, email, hash: hashPassword(password) };
-      pendingEmail = email;
+        pendingSignup = { name, email, hash: hashPassword(password) };
+        pendingEmail = email;
 
-      if (isBackendEnabled()) {
-        // Send real OTP via backend
-        const otpRes = await apiCall("sendOtp", { email });
-        if (otpRes.demo_code) generatedOtp = otpRes.demo_code; // fallback if email fails
-        if (otpSentMsg) otpSentMsg.textContent = `Enter the 6-digit code sent to ${email}`;
-      } else {
-        generatedOtp = generateOtp();
-        alert(`Your OTP code is: ${generatedOtp}`);
-      }
+        if (isBackendEnabled()) {
+          const otpRes = await apiCall("sendOtp", { email });
+          if (!otpRes.ok && !otpRes.demo_code) {
+            showError(otpRes.error || "Failed to send OTP. Please try again.");
+            return;
+          }
+          if (otpRes.demo_code) {
+            generatedOtp = otpRes.demo_code;
+            if (otpSentMsg) otpSentMsg.textContent = `Your OTP code is: ${otpRes.demo_code}`;
+          } else {
+            if (otpSentMsg) otpSentMsg.textContent = `Enter the 6-digit code sent to ${email}`;
+          }
+        } else {
+          generatedOtp = generateOtp();
+          alert(`Your OTP code is: ${generatedOtp}`);
+        }
 
-      if (otpInput) otpInput.value = "";
-      showStep(3);
+        if (otpInput) otpInput.value = "";
+        showStep(3);
+      } finally { setLoading(submitBtn, false); }
     });
   }
 
@@ -2186,7 +2307,9 @@ function initAuth() {
     passwordBtn.addEventListener("click", async () => {
       const password = loginPasswordInput ? loginPasswordInput.value : "";
       if (!password) { showError("Please enter your password"); return; }
+      setLoading(passwordBtn, true);
 
+      try {
       if (isBackendEnabled()) {
         const res = await apiCall("login", { email: pendingEmail, passwordHash: hashPassword(password) });
         if (!res.ok) { showError(res.error || "Login failed"); return; }
@@ -2195,6 +2318,10 @@ function initAuth() {
         store.users[pendingEmail] = { name: res.user.name, email: res.user.email, hash: hashPassword(password), createdAt: "" };
         store.currentUser = pendingEmail;
         saveAuthStore(store);
+        // Sync subscription from backend
+        if (res.user.subscription) {
+          setSubscription(res.user.subscription, false);
+        }
         // Load cloud progress
         const progress = await loadProgressFromCloud(pendingEmail);
         if (progress && progress.mastery) {
@@ -2203,6 +2330,7 @@ function initAuth() {
         }
         updateAuthUI();
         closeAuthModal();
+        if (window._refreshSubscriptionUI) window._refreshSubscriptionUI();
       } else {
         const store = getAuthStore();
         const user = store.users[pendingEmail];
@@ -2210,22 +2338,34 @@ function initAuth() {
         if (user.hash !== hashPassword(password)) { showError("Incorrect password"); return; }
         completeLogin(pendingEmail);
       }
+      } finally { setLoading(passwordBtn, false); }
     });
   }
 
   // Step 2: Send OTP instead
   if (sendOtpBtn) {
     sendOtpBtn.addEventListener("click", async () => {
-      if (isBackendEnabled()) {
-        const res = await apiCall("sendOtp", { email: pendingEmail });
-        if (res.demo_code) generatedOtp = res.demo_code;
-      } else {
-        generatedOtp = generateOtp();
-        alert(`Your OTP code is: ${generatedOtp}`);
-      }
-      if (otpSentMsg) otpSentMsg.textContent = `Enter the 6-digit code sent to ${pendingEmail}`;
-      if (otpInput) otpInput.value = "";
-      showStep(3);
+      setLoading(sendOtpBtn, true);
+      try {
+        if (isBackendEnabled()) {
+          const res = await apiCall("sendOtp", { email: pendingEmail });
+          if (!res.ok && !res.demo_code) {
+            showError(res.error || "Failed to send OTP. Please try again.");
+            return;
+          }
+          if (res.demo_code) {
+            generatedOtp = res.demo_code;
+            if (otpSentMsg) otpSentMsg.textContent = `Your OTP code is: ${res.demo_code}`;
+          } else {
+            if (otpSentMsg) otpSentMsg.textContent = `Enter the 6-digit code sent to ${pendingEmail}`;
+          }
+        } else {
+          generatedOtp = generateOtp();
+          alert(`Your OTP code is: ${generatedOtp}`);
+        }
+        if (otpInput) otpInput.value = "";
+        showStep(3);
+      } finally { setLoading(sendOtpBtn, false); }
     });
   }
 
@@ -2234,7 +2374,9 @@ function initAuth() {
     verifyOtpBtn.addEventListener("click", async () => {
       const code = (otpInput ? otpInput.value : "").trim();
       if (!code) { showError("Please enter the OTP code"); return; }
+      setLoading(verifyOtpBtn, true);
 
+      try {
       if (isBackendEnabled()) {
         const res = await apiCall("verifyOtp", { email: pendingEmail, code });
         if (!res.ok) { showError(res.error || "Invalid OTP"); return; }
@@ -2243,12 +2385,17 @@ function initAuth() {
         store.users[pendingEmail] = { name: res.user.name, email: res.user.email, hash: pendingSignup ? pendingSignup.hash : "", createdAt: "" };
         saveAuthStore(store);
         pendingSignup = null;
+        // Sync subscription from backend
+        if (res.user.subscription) {
+          setSubscription(res.user.subscription, false);
+        }
         const progress = await loadProgressFromCloud(pendingEmail);
         if (progress && progress.mastery) {
           state.mastery = progress.mastery;
           state.records = progress.records || [];
         }
         completeLogin(pendingEmail);
+        if (window._refreshSubscriptionUI) window._refreshSubscriptionUI();
       } else {
         if (code !== generatedOtp) { showError("Invalid OTP. Please try again."); return; }
         if (pendingSignup && pendingSignup.email === pendingEmail) {
@@ -2264,6 +2411,7 @@ function initAuth() {
         }
         completeLogin(pendingEmail);
       }
+      } finally { setLoading(verifyOtpBtn, false); }
     });
   }
 
@@ -2329,6 +2477,41 @@ const ROW_MAP = {
 const FREE_ROWS = ["a", "ka"];
 let selectedRows = ["a", "ka"];
 
+const ROW_LABELS = {
+  a:       { hiragana: "あ a",       katakana: "ア a" },
+  ka:      { hiragana: "か ka",      katakana: "カ ka" },
+  sa:      { hiragana: "さ sa",      katakana: "サ sa" },
+  ta:      { hiragana: "た ta",      katakana: "タ ta" },
+  na:      { hiragana: "な na",      katakana: "ナ na" },
+  ha:      { hiragana: "は ha",      katakana: "ハ ha" },
+  ma:      { hiragana: "ま ma",      katakana: "マ ma" },
+  ya:      { hiragana: "や ya",      katakana: "ヤ ya" },
+  ra:      { hiragana: "ら ra",      katakana: "ラ ra" },
+  wa:      { hiragana: "わ wa",      katakana: "ワ wa" },
+  dakuten: { hiragana: "゛ Dakuten", katakana: "゛ Dakuten" },
+  combo:   { hiragana: "きゃ Combos", katakana: "キャ Combos" },
+};
+
+function updateRowPickerLabels() {
+  const picker = document.getElementById("rowPicker");
+  if (!picker) return;
+  const script = selectedScriptCategory() === "katakana" ? "katakana" : "hiragana";
+  const chips = picker.querySelectorAll(".row-chip");
+  chips.forEach((chip) => {
+    const row = chip.dataset.row;
+    if (ROW_LABELS[row] && ROW_LABELS[row][script]) {
+      chip.textContent = ROW_LABELS[row][script];
+    }
+  });
+  // Update hint text
+  const hint = document.querySelector(".row-picker-hint");
+  if (hint) {
+    const freeChar = script === "katakana" ? "ア" : "あ";
+    const freeChar2 = script === "katakana" ? "カ" : "か";
+    hint.innerHTML = `<span class="free-badge">Free</span> = ${freeChar} &amp; ${freeChar2} rows &nbsp;|&nbsp; <span class="pro-badge-sm">Pro</span> = All rows`;
+  }
+}
+
 function initRowPicker() {
   const picker = document.getElementById("rowPicker");
   if (!picker) return;
@@ -2352,9 +2535,7 @@ function initRowPicker() {
   }
 
   function refreshCards() {
-    buildQueue();
-    pickCard();
-    renderStats();
+    blockPractice();
   }
 
   chips.forEach((chip) => {
@@ -2390,7 +2571,7 @@ function initRowPicker() {
 
 function getSelectedRowChars() {
   const script = deckFilterSelectEl ? deckFilterSelectEl.value : "hiragana";
-  if (script === "kanji") return null; // Row picker doesn't apply to kanji
+  if (script === "kanji" || script === "vocab") return null; // Row picker doesn't apply
   const key = script === "katakana" ? "katakana" : "hiragana";
   const chars = [];
   selectedRows.forEach((row) => {
@@ -2487,12 +2668,13 @@ function initSubscription() {
     const deckSelect = document.getElementById("deckFilterSelect");
     if (deckSelect) {
       Array.from(deckSelect.options).forEach((opt) => {
-        if (opt.value === "katakana" || opt.value === "kanji") {
+        if (opt.value === "katakana" || opt.value === "kanji" || opt.value === "vocab") {
           opt.disabled = !pro;
-          opt.textContent = opt.value.charAt(0).toUpperCase() + opt.value.slice(1) + (!pro ? " (Pro)" : "");
+          const label = opt.value === "vocab" ? "Vocabulary" : opt.value.charAt(0).toUpperCase() + opt.value.slice(1);
+          opt.textContent = label + (!pro ? " (Pro)" : "");
         }
       });
-      if (!pro && (deckSelect.value === "katakana" || deckSelect.value === "kanji")) {
+      if (!pro && (deckSelect.value === "katakana" || deckSelect.value === "kanji" || deckSelect.value === "vocab")) {
         deckSelect.value = "hiragana";
         deckSelect.dispatchEvent(new Event("change"));
       }
@@ -2556,19 +2738,15 @@ function initSubscription() {
 function updateBodyDeckAttr() {
   const deck = deckFilterSelectEl ? deckFilterSelectEl.value : "hiragana";
   document.body.setAttribute("data-deck", deck);
-  // Show/hide row picker for kanji (not applicable)
+  // Show/hide row picker for kanji and vocab (not applicable)
   const rowSection = document.getElementById("rowPickerSection");
   if (rowSection) {
-    rowSection.style.display = deck === "kanji" ? "none" : "";
+    rowSection.style.display = (deck === "kanji" || deck === "vocab") ? "none" : "";
   }
 }
 
 if (deckFilterSelectEl) {
   deckFilterSelectEl.addEventListener("change", updateBodyDeckAttr);
-}
-
-init();
-odyDeckAttr);
 }
 
 init();
