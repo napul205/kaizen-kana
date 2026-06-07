@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kaizen Kana - Japanese Vocabulary Trainer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=Zen+Maru+Gothic:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="simple-mode">
+
+  <!-- Navbar -->
+  <nav class="navbar">
+    <div class="nav-brand">
+      <span class="nav-logo">漢</span>
+      <span class="nav-title">Kaizen Kana</span>
+    </div>
+    <div class="nav-right">
+      <button id="subscriptionBtn" class="badge-pro">★ PRO</button>
+      <div class="auth-group" id="authLoggedIn" style="display:none">
+        <div class="auth-avatar" id="authAvatar">G</div>
+        <span class="auth-name" id="authDisplayName">Guest</span>
+        <button id="authLogoutBtn" class="auth-btn auth-btn-guest">Logout</button>
+      </div>
+      <button id="authOpenBtn" class="auth-btn auth-btn-login">Sign In</button>
+      <span id="accountStatus" class="auth-status">guest</span>
+      <!-- hidden elements for legacy JS -->
+      <input id="accountNameInput" type="hidden" value="guest" />
+      <button id="accountLoginBtn" style="display:none"></button>
+      <button id="accountLogoutBtn" style="display:none"></button>
+    </div>
+  </nav>
+
+  <!-- Auth Modal -->
+  <div id="authModal" class="modal hidden">
+    <div class="modal-backdrop" data-close-auth></div>
+    <div class="modal-content modal-sm">
+      <button class="modal-close" data-close-auth>&times;</button>
+
+      <!-- Step 1: Choose Sign In or Create Account -->
+      <div id="authStep1" class="auth-step">
+        <h2 class="modal-title">Welcome</h2>
+        <p class="modal-subtitle">Sign in or create an account to save progress</p>
+        <div class="auth-tabs">
+          <button class="auth-tab active" data-tab="login">Sign In</button>
+          <button class="auth-tab" data-tab="signup">Create Account</button>
+        </div>
+
+        <!-- Sign In: email first, then choose method -->
+        <form id="authLoginForm" class="auth-form">
+          <div class="form-field">
+            <label>Email</label>
+            <input type="email" id="authEmail" placeholder="you@example.com" required />
+          </div>
+          <button type="submit" class="btn btn-primary btn-full">Continue</button>
+        </form>
+
+        <!-- Sign Up: name + email + password, then go to OTP -->
+        <form id="authSignupForm" class="auth-form hidden">
+          <div class="form-field">
+            <label>Name</label>
+            <input type="text" id="authSignupName" placeholder="Your name" required />
+          </div>
+          <div class="form-field">
+            <label>Email</label>
+            <input type="email" id="authSignupEmail" placeholder="you@example.com" required />
+          </div>
+          <div class="form-field">
+            <label>Password</label>
+            <input type="password" id="authSignupPassword" placeholder="Min 6 characters" required minlength="6" />
+          </div>
+          <button type="submit" class="btn btn-primary btn-full">Continue</button>
+        </form>
+      </div>
+
+      <!-- Step 2: Choose login method (password or OTP) -->
+      <div id="authStep2" class="auth-step hidden">
+        <h2 class="modal-title">Choose Method</h2>
+        <p class="modal-subtitle" id="authStep2Email"></p>
+        <div class="auth-form">
+          <div class="form-field">
+            <label>Password</label>
+            <input type="password" id="authLoginPassword" placeholder="Enter your password" />
+          </div>
+          <button type="button" id="authPasswordBtn" class="btn btn-primary btn-full">Sign In with Password</button>
+          <p class="auth-divider">or</p>
+          <button type="button" id="authSendOtpBtn" class="btn btn-outline btn-full">Send OTP to Email</button>
+          <button type="button" id="authBackBtn2" class="btn btn-ghost btn-full">← Back</button>
+        </div>
+      </div>
+
+      <!-- Step 3: Enter OTP -->
+      <div id="authStep3" class="auth-step hidden">
+        <h2 class="modal-title">Verify OTP</h2>
+        <p class="modal-subtitle" id="otpSentMsg">Enter the 6-digit code sent to your email</p>
+        <div class="auth-form">
+          <div class="form-field">
+            <label>OTP Code</label>
+            <input type="text" id="authOtpInput" placeholder="123456" maxlength="6" autocomplete="one-time-code" />
+          </div>
+          <button type="button" id="authVerifyOtpBtn" class="btn btn-primary btn-full">Verify &amp; Sign In</button>
+          <button type="button" id="authBackBtn3" class="btn btn-ghost btn-full">← Back</button>
+        </div>
+      </div>
+
+      <p id="authError" class="auth-error"></p>
+    </div>
+  </div>
+
+  <main class="app-container">
+
+    <!-- Subscription Modal -->
+    <div id="subscriptionModal" class="modal hidden">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content">
+        <button id="closeModalBtn" class="modal-close">&times;</button>
+        <h2 class="modal-title">Choose Your Plan</h2>
+        <p class="modal-subtitle">Unlock all features and accelerate your Japanese learning</p>
+        <div class="pricing-grid">
+          <div class="pricing-card">
+            <div class="pricing-badge">Free</div>
+            <div class="pricing-price"><span class="price-amount">$0</span><span class="price-period">/month</span></div>
+            <ul class="pricing-features">
+              <li class="feature-yes">&#10003; あ (a) row practice</li>
+              <li class="feature-yes">&#10003; か (ka) row practice</li>
+              <li class="feature-yes">&#10003; Easy difficulty</li>
+              <li class="feature-yes">&#10003; Basic vocabulary tracking</li>
+              <li class="feature-no">&#10007; All character rows</li>
+              <li class="feature-no">&#10007; Katakana &amp; Kanji</li>
+              <li class="feature-no">&#10007; Audio pronunciation</li>
+            </ul>
+            <button class="btn btn-outline" data-plan="free">Current Plan</button>
+          </div>
+          <div class="pricing-card pricing-card-featured">
+            <div class="pricing-badge pricing-badge-pro">Pro</div>
+            <div class="pricing-price"><span class="price-amount">₹99</span><span class="price-period">/month</span></div>
+            <ul class="pricing-features">
+              <li class="feature-yes">&#10003; All character rows unlocked</li>
+              <li class="feature-yes">&#10003; Hiragana, Katakana &amp; Kanji</li>
+              <li class="feature-yes">&#10003; All difficulty levels</li>
+              <li class="feature-yes">&#10003; JLPT N5 + N4 content</li>
+              <li class="feature-yes">&#10003; Audio pronunciation</li>
+              <li class="feature-yes">&#10003; Full vocabulary tracking</li>
+              <li class="feature-yes">&#10003; Progress export &amp; import</li>
+            </ul>
+            <button id="upgradePlanBtn" class="btn btn-primary" data-plan="pro">Upgrade to Pro</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Pro Upgrade Banner (shown to free users) -->
+    <div id="proBanner" class="pro-banner hidden">
+      <span class="pro-banner-text">🚀 Upgrade to <strong>Pro</strong> to unlock all character rows and features</span>
+      <button id="proBannerBtn" class="btn btn-sm btn-primary">Upgrade</button>
+    </div>
+
+    <!-- Controls Section -->
+    <section class="controls-section">
+      <div class="control-group">
+        <label class="control-label">Script</label>
+        <select id="deckFilterSelect" class="control-select">
+          <option value="hiragana">Hiragana</option>
+          <option value="katakana">Katakana</option>
+          <option value="kanji">Kanji</option>
+        </select>
+      </div>
+      <div class="control-group" id="jlptLevelField">
+        <label class="control-label">JLPT</label>
+        <select id="jlptLevelSelect" class="control-select">
+          <option value="n5">N5</option>
+          <option value="n4">N4</option>
+        </select>
+      </div>
+      <div class="control-group">
+        <label class="control-label">Difficulty</label>
+        <select id="difficultySelect" class="control-select">
+          <option value="all">All</option>
+          <option value="easy">Easy</option>
+          <option value="medium">Medium</option>
+          <option value="hard">Hard</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- Character Row Picker -->
+    <section class="row-picker-section" id="rowPickerSection">
+      <p class="row-picker-title">Select rows to practice</p>
+      <div class="row-picker" id="rowPicker">
+        <button class="row-chip row-chip-free active" data-row="a">あ a</button>
+        <button class="row-chip row-chip-free active" data-row="ka">か ka</button>
+        <button class="row-chip row-chip-pro" data-row="sa">さ sa</button>
+        <button class="row-chip row-chip-pro" data-row="ta">た ta</button>
+        <button class="row-chip row-chip-pro" data-row="na">な na</button>
+        <button class="row-chip row-chip-pro" data-row="ha">は ha</button>
+        <button class="row-chip row-chip-pro" data-row="ma">ま ma</button>
+        <button class="row-chip row-chip-pro" data-row="ya">や ya</button>
+        <button class="row-chip row-chip-pro" data-row="ra">ら ra</button>
+        <button class="row-chip row-chip-pro" data-row="wa">わ wa</button>
+        <button class="row-chip row-chip-pro" data-row="dakuten">゛ Dakuten</button>
+        <button class="row-chip row-chip-pro" data-row="combo">きゃ Combos</button>
+      </div>
+      <p class="row-picker-hint"><span class="free-badge">Free</span> = あ &amp; か rows &nbsp;|&nbsp; <span class="pro-badge-sm">Pro</span> = All rows</p>
+    </section>
+
+    <!-- Stats Bar -->
+    <section class="stats-bar">
+      <div class="stat-chip"><span class="stat-value" id="statWords">0</span><span class="stat-label">Words</span></div>
+      <div class="stat-chip stat-success"><span class="stat-value" id="statRight">0</span><span class="stat-label">Right</span></div>
+      <div class="stat-chip stat-danger"><span class="stat-value" id="statWrong">0</span><span class="stat-label">Wrong</span></div>
+      <div class="stat-chip stat-accent"><span class="stat-value" id="statAccuracy">0%</span><span class="stat-label">Accuracy</span></div>
+    </section>
+
+    <!-- Practice Card -->
+    <section class="practice-section">
+      <p id="cardMeta" class="card-meta">Loading cards...</p>
+      <button id="flashcard" class="flashcard" disabled>
+        <span class="card-main">
+          <span id="cardFront" class="card-front">No cards yet</span>
+          <span id="cardSpeakBtn" class="card-speak-btn hidden" title="Play sound" aria-label="Play Japanese sound">🔊</span>
+        </span>
+        <span id="cardHint" class="card-hint">Tap to reveal</span>
+      </button>
+
+      <div id="typingQuizZone" class="typing-quiz hidden">
+        <p id="typingMeaningHint" class="meaning-hint"></p>
+        <p class="quiz-label">Type the reading and press Enter</p>
+        <div class="typing-row">
+          <input id="typingAnswerInput" type="text" class="typing-input" autocomplete="off" placeholder="Type answer..." />
+          <button id="typingSkipBtn" class="btn btn-ghost">Skip</button>
+        </div>
+        <p id="typingFeedback" class="feedback"></p>
+      </div>
+
+      <div id="answerZone" class="answer-zone hidden">
+        <p class="answer-prompt">How well did you remember?</p>
+        <div class="answer-buttons">
+          <button class="btn btn-danger" data-grade="again">Again</button>
+          <button class="btn btn-warn" data-grade="hard">Hard</button>
+          <button class="btn btn-success" data-grade="good">Good</button>
+          <button class="btn btn-primary" data-grade="easy">Easy</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Vocabulary Progress -->
+    <section class="vocab-section" id="vocabProgressPanel">
+      <div class="section-header">
+        <h2>My Vocabulary</h2>
+        <p id="recordSummary" class="section-subtitle">0 attempts logged</p>
+      </div>
+      <div id="vocabProgressList" class="vocab-list"></div>
+    </section>
+
+    <!-- Hidden elements required by app.js -->
+    <div class="hidden-controls">
+      <select id="directionSelect"><option value="jp-en" selected>Japanese to English</option><option value="en-jp">English to Japanese</option><option value="mixed">Mixed</option></select>
+      <select id="sessionFilter"><option value="due" selected>Due Cards</option><option value="new">New Cards</option><option value="all">All Cards</option></select>
+      <input id="dailyGoal" type="number" value="80" />
+      <select id="studyModeSelect"><option value="all">All Features</option><option value="script-only" selected>Script Only</option></select>
+      <select id="practiceStyleSelect"><option value="flashcard">Flashcard</option><option value="typing" selected>Typing Quiz</option></select>
+      <select id="audioEngineSelect"><option value="browser" selected>Browser Voice</option><option value="online">Online TTS</option></select>
+      <input id="bgAudioInterval" type="number" value="20" />
+      <p id="bgAudioStatus"></p>
+      <button id="bgAudioToggleBtn"></button>
+      <button id="bgAudioNextBtn"></button>
+      <button id="bgAudioTestBtn"></button>
+      <button id="exportDataBtn"></button>
+      <input id="importProgressFile" type="file" accept="application/json" hidden />
+      <input id="csvFile" type="file" accept=".csv,text/csv" hidden />
+      <input id="ocrImageFiles" type="file" accept="image/*" multiple hidden />
+      <textarea id="csvPaste"></textarea>
+      <button id="importPasteBtn"></button>
+      <button id="clearCardsBtn"></button>
+      <button id="addHiraganaDeckBtn"></button>
+      <button id="addKatakanaDeckBtn"></button>
+      <button id="addKanjiDeckBtn"></button>
+      <p id="importStatus"></p>
+      <div id="importPanel"></div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <p>&copy; 2025 Kaizen Kana &middot; Learn Japanese smarter, every day.</p>
+  </footer>
+
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
